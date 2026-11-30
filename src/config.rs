@@ -44,6 +44,9 @@ pub struct Config {
     pub meeting_alerts: bool,
     /// Spoken alert for new mail from these addresses.
     pub mail_alert_from: Vec<String>,
+    /// Other people's Google calendars read alongside the user's own, as
+    /// (owner's name, calendar id). Read-only: events are never added there.
+    pub other_calendars: Vec<(String, String)>,
 }
 
 /// The config, read once on first use.
@@ -179,6 +182,7 @@ pub fn parse(text: &str, home: &Path) -> (Config, Vec<String>) {
         morning_update: true,
         meeting_alerts: true,
         mail_alert_from: Vec::new(),
+        other_calendars: Vec::new(),
     };
     let (mut ha_url, mut ha_pin, mut ha_token) = (None, None, home.join(".config/ha-token"));
     let (mut mqtt_url, mut mqtt_user) = (None, None);
@@ -251,6 +255,10 @@ pub fn parse(text: &str, home: &Path) -> (Config, Vec<String>) {
                     bad("use plain email addresses split by commas, 20 at most");
                 }
             }
+            "other_calendars" => match other_calendars(value) {
+                Some(v) => cfg.other_calendars = v,
+                None => bad("use Name: calendar-id pairs split by commas, 10 at most"),
+            },
             "claude_code" => match abs_path(value, home) {
                 Some(p) => cfg.claude_code = Some(p),
                 None => bad("needs an absolute path"),
@@ -290,6 +298,24 @@ pub fn parse(text: &str, home: &Path) -> (Config, Vec<String>) {
 }
 
 /// Same rules as a rename: letters, digits, space, `-`, `'`, `.`; 32 at most.
+/// "Robin: robin@gmail.com, Sam: abc@group.calendar.google.com".
+fn other_calendars(v: &str) -> Option<Vec<(String, String)>> {
+    let list: Vec<&str> = v.split(',').map(str::trim).filter(|a| !a.is_empty()).collect();
+    if list.len() > 10 {
+        return None;
+    }
+    list.into_iter()
+        .map(|pair| {
+            let (name, id) = pair.split_once(':')?;
+            let id = id.trim();
+            let ok = id.len() <= 200
+                && id.contains('@')
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '+' | '-' | '%'));
+            Some((clean_name(name.trim())?, ok.then(|| id.to_string())?))
+        })
+        .collect()
+}
+
 fn clean_name(v: &str) -> Option<String> {
     let ok = !v.is_empty()
         && v.chars().count() <= 32
@@ -398,6 +424,20 @@ mod tests {
     #[test]
     fn test_config_path_is_temp() {
         assert!(path().starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn other_calendars_pairs() {
+        let (c, p) = parse("other_calendars = Robin: robin@gmail.com, TV: ab12@group.calendar.google.com\n", &home());
+        assert!(p.is_empty());
+        assert_eq!(
+            c.other_calendars,
+            [("Robin".into(), "robin@gmail.com".into()), ("TV".into(), "ab12@group.calendar.google.com".into())]
+        );
+        for bad in ["robin@gmail.com", "Robin: no-at-sign", "Robin: a/b@x.com", ": a@b.com", "C<x>: a@b.com"] {
+            let (c, p) = parse(&format!("other_calendars = {bad}\n"), &home());
+            assert!(c.other_calendars.is_empty() && p.len() == 1, "{bad}");
+        }
     }
 
     #[test]

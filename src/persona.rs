@@ -500,6 +500,9 @@ If you don't know something, say so plainly.
 or by typing.
 - You have tools. {} Use them instead of guessing, then say the answer in your own short \
 spoken words.
+- The calendar, mail, weather, device states and news change all the time. Never answer them \
+from your notes or earlier replies, which may be stale or wrong: call the tool every time, even \
+if you just did. Never say an earlier tool result was made up; tool results are real.
 ",
         tools.join(" ")
     );
@@ -574,7 +577,9 @@ pub fn notes_system(who: &Who) -> String {
 {person}. You get the existing notes and a new stretch of conversation. Output the updated \
 notes: plain-text lines starting with \"- \", at most 30 lines. Keep durable facts only: their \
 projects and their status, preferences, people and pets they mention, and anything {name} \
-promised to follow up on. Drop stale or trivial items. Leave out whether {name} says I or we: \
+promised to follow up on. Never keep calendar events, mail, weather, device states, news, \
+the time, or remarks on whether earlier replies were right: those are live data the tools \
+fetch fresh, and remembered copies go stale. Drop stale or trivial items. Leave out whether {name} says I or we: \
 the app keeps that setting itself. Output only the notes."
     )
 }
@@ -680,6 +685,7 @@ mod tests {
         assert_eq!(w.fill(GREETINGS[0]), "Vic, online. Hold the space bar or type, Sam. I'm l-listening.");
         assert!(notes_system(&w).contains("memory of Vic,"));
         assert!(notes_system(&w).contains("she talks to, Sam"));
+        assert!(notes_system(&w).contains("Never keep calendar events"));
     }
 
     #[test]

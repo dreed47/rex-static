@@ -225,7 +225,8 @@ being answered, so the draft joins that thread.",
         }),
         json!({
             "name": "calendar_events",
-            "description": "List events on the user's Google Calendar between two times. Returns each \
+            "description": "List events on the user's Google Calendar between two times, plus any \
+other people's calendars they share (marked with the owner's name, read-only, no event_id). Returns each \
 event's event_id, start, end, title and place. Read-only.",
             "input_schema": {
                 "type": "object",

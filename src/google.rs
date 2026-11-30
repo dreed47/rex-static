@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
+const CALENDARS: &str = "https://www.googleapis.com/calendar/v3/calendars";
 const CALENDAR: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 const SCOPES: &str = "https://www.googleapis.com/auth/gmail.readonly \
 https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar.events";
@@ -507,10 +508,38 @@ impl Google {
 
     // ---- Calendar ----
 
-    /// Single events (repeats expanded) between two RFC 3339 times, in order.
+    /// The user's own single events (repeats expanded) between two RFC 3339
+    /// times, in order.
     pub fn calendar_list(&self, from: &str, to: &str) -> Result<Vec<Value>, String> {
+        self.calendar_list_in(CALENDAR, from, to)
+    }
+
+    /// The user's events and those on `other_calendars`, in start order.
+    /// Another person's event carries their name in "rex_owner". A shared
+    /// calendar that can't be read is logged and named in the second
+    /// value; only the user's own calendar failing is an error.
+    pub fn calendar_list_all(&self, from: &str, to: &str) -> Result<(Vec<Value>, Vec<String>), String> {
+        let mut all = self.calendar_list(from, to)?;
+        let mut failed = Vec::new();
+        for (owner, id) in &crate::config::get().other_calendars {
+            match self.calendar_list_in(&format!("{CALENDARS}/{}/events", pct_encode(id)), from, to) {
+                Ok(items) => all.extend(items.into_iter().map(|mut e| {
+                    e["rex_owner"] = json!(owner);
+                    e
+                })),
+                Err(e) => {
+                    eprintln!("rex-static: calendar of {owner}: {e}");
+                    failed.push(owner.clone());
+                }
+            }
+        }
+        all.sort_by_key(event_sort_key);
+        Ok((all, failed))
+    }
+
+    fn calendar_list_in(&self, url: &str, from: &str, to: &str) -> Result<Vec<Value>, String> {
         let v = self.get(
-            CALENDAR,
+            url,
             &[
                 ("timeMin", from),
                 ("timeMax", to),
@@ -523,11 +552,16 @@ impl Google {
     }
 
     pub fn calendar_events(&self, from: &str, to: &str) -> Result<String, String> {
-        let items = self.calendar_list(from, to)?;
-        if items.is_empty() {
-            return Ok("No events in that time.".into());
+        let (items, failed) = self.calendar_list_all(from, to)?;
+        let mut out = if items.is_empty() {
+            "No events in that time.".to_string()
+        } else {
+            format!("{DATA_NOTE}{}", items.iter().map(event_line).collect::<Vec<_>>().join("\n"))
+        };
+        if !failed.is_empty() {
+            out.push_str(&format!("\nCouldn't read the calendar of: {}.", failed.join(", ")));
         }
-        Ok(format!("{DATA_NOTE}{}", items.iter().map(event_line).collect::<Vec<_>>().join("\n")))
+        Ok(out)
     }
 
     pub fn calendar_add(&self, input: &Value) -> Result<String, String> {
@@ -612,11 +646,24 @@ fn event_body(input: &Value, new: bool) -> Result<Value, String> {
     Ok(b)
 }
 
+/// Start order: all-day events first on their day, then by the instant
+/// (offsets can differ between calendars, so not by the text).
+fn event_sort_key(e: &Value) -> (String, i64) {
+    match e["start"]["dateTime"].as_str() {
+        Some(t) => (t.get(..10).unwrap_or("").to_string(), crate::schedule::parse_rfc3339(t).unwrap_or(0)),
+        None => (e["start"]["date"].as_str().unwrap_or("").to_string(), i64::MIN),
+    }
+}
+
 fn event_line(e: &Value) -> String {
     let t = |k: &str| e[k]["dateTime"].as_str().or(e[k]["date"].as_str()).unwrap_or("?").to_string();
+    // Another person's event gets no id: it can't be changed from here.
+    let who = match e["rex_owner"].as_str() {
+        Some(o) => format!("{o}'s calendar, read-only"),
+        None => format!("event_id {}", e["id"].as_str().unwrap_or("?")),
+    };
     let mut s = format!(
-        "event_id {} | {} to {} | {}",
-        e["id"].as_str().unwrap_or("?"),
+        "{who} | {} to {} | {}",
         t("start"),
         t("end"),
         one_line(e["summary"].as_str().unwrap_or("(no title)"), 150)
@@ -774,6 +821,22 @@ fn build_message(to: &str, subject: &str, body: &str, reply: Option<(&str, &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_events_have_no_id_and_sort_by_instant() {
+        let mine = json!({"id": "a1", "summary": "Lunch", "start": {"dateTime": "2026-11-30T11:30:00-05:00"},
+            "end": {"dateTime": "2026-11-30T12:00:00-05:00"}});
+        let theirs = json!({"id": "b2", "rex_owner": "Robin", "summary": "Dentist",
+            "start": {"dateTime": "2026-11-30T11:00:00-06:00"}, "end": {"dateTime": "2026-11-30T12:00:00-06:00"}});
+        let all_day = json!({"id": "c3", "summary": "Holiday", "start": {"date": "2026-11-30"}});
+        assert!(event_line(&mine).starts_with("event_id a1 | "));
+        let line = event_line(&theirs);
+        assert!(line.starts_with("Robin's calendar, read-only | ") && !line.contains("b2"));
+        // 11 AM Central is noon Eastern: after 11:30 Eastern, though its text sorts first.
+        let mut v = vec![mine.clone(), theirs.clone(), all_day.clone()];
+        v.sort_by_key(event_sort_key);
+        assert_eq!(v.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), ["c3", "a1", "b2"]);
+    }
 
     #[test]
     fn client_file_must_be_desktop() {

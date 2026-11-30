@@ -82,6 +82,7 @@ The file is `~/.config/rex-static/config`. See
 | `morning_update` | Spoken update at 8 AM (default `yes`; see below) |
 | `meeting_alerts` | Alert 10 minutes before each event (default `yes`, needs `google`) |
 | `mail_alert_from` | Alert for new mail from these addresses (default none, needs `google`) |
+| `other_calendars` | Other people's calendars to read too, as `Name: calendar-id` pairs split by commas (default none, needs `google`) |
 
 With `wake = yes`, say "Hey" and the active persona's name (for example
 "Hey Miles", or whatever you renamed them to). Other personas' names are
@@ -165,6 +166,12 @@ at <https://myaccount.google.com/permissions>.
   Tempest weather bar plugin's settings in `~/.config/omarchy/shell.json`,
   or the `TEMPEST_TOKEN` and `TEMPEST_STATION_ID` environment variables.
   With no station and no Google, there's nothing to say, so it stays quiet.
+- **Other people's calendars.** A calendar someone shares with you, listed
+  in `other_calendars` (for example `Sam: sam@gmail.com`), shows up in the
+  morning update and when you ask about your calendar, with their name on
+  each event. Rex never changes it and gives no meeting alerts for it.
+  Find a calendar's id in Google Calendar under its settings, in
+  "Integrate calendar". An id with `#` in it can't be used.
 - **Meeting alerts.** "In 10 minutes: Dentist." All-day events are skipped.
 - **Mail alerts.** "New email from Sam: Lunch?" for senders in
   `mail_alert_from` only, from when the app starts.
