@@ -20,7 +20,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -334,7 +334,10 @@ pub struct Google {
     agent: ureq::Agent,
     client: Client,
     refresh: String,
-    access: Mutex<Option<(String, Instant)>>,
+    /// The access token and when it runs out, by the wall clock: a
+    /// monotonic clock stops while the computer sleeps, so it would call
+    /// a token fresh hours after Google stopped taking it.
+    access: Mutex<Option<(String, SystemTime)>>,
 }
 
 const NOT_SIGNED_IN: &str = "Google isn't signed in. Run rex-static --google-setup with the client file.";
@@ -360,7 +363,7 @@ impl Google {
     fn token(&self) -> Result<String, String> {
         let mut a = self.access.lock().map_err(|_| "token lock")?;
         if let Some((t, until)) = a.as_ref() {
-            if Instant::now() < *until {
+            if SystemTime::now() < *until {
                 return Ok(t.clone());
             }
         }
@@ -378,7 +381,7 @@ impl Google {
         }
         let t = v["access_token"].as_str().filter(|t| !t.is_empty()).ok_or("Google sent no access token")?;
         let life = v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60);
-        *a = Some((t.to_string(), Instant::now() + Duration::from_secs(life)));
+        *a = Some((t.to_string(), SystemTime::now() + Duration::from_secs(life)));
         Ok(t.to_string())
     }
 
@@ -386,39 +389,55 @@ impl Google {
         Ok(format!("Bearer {}", self.token()?))
     }
 
-    fn check(&self, r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, String> {
-        let (status, v) = read_json(r)?;
-        if !(200..300).contains(&status) {
+    /// Sends a request with a fresh bearer, and once more with a newly
+    /// fetched token if Google answers 401. A 401 means Google refused the
+    /// credentials before doing anything, so sending again is safe even for
+    /// a write.
+    fn authed(
+        &self,
+        send: impl Fn(&str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<Value, String> {
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let (status, v) = read_json(send(&self.bearer()?))?;
+            if (200..300).contains(&status) {
+                return Ok(v);
+            }
             if status == 401 {
                 if let Ok(mut a) = self.access.lock() {
                     *a = None;
                 }
+                if tries < 2 {
+                    continue;
+                }
             }
             return Err(api_error(status, &v));
         }
-        Ok(v)
     }
 
     fn get(&self, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-        let mut req = self.agent.get(url).header("Authorization", &self.bearer()?);
-        for (k, v) in query {
-            req = req.query(k, v);
-        }
-        self.check(req.call())
+        self.authed(|auth| {
+            let mut req = self.agent.get(url).header("Authorization", auth);
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            req.call()
+        })
     }
 
     fn send(&self, method: &str, url: &str, body: &Value) -> Result<Value, String> {
-        let auth = self.bearer()?;
-        let r = match method {
-            "POST" => self.agent.post(url).header("Authorization", &auth).send_json(body),
-            "PATCH" => self.agent.patch(url).header("Authorization", &auth).send_json(body),
-            _ => return Err(format!("bad method {method}")),
-        };
-        self.check(r)
+        if !matches!(method, "POST" | "PATCH") {
+            return Err(format!("bad method {method}"));
+        }
+        self.authed(|auth| match method {
+            "POST" => self.agent.post(url).header("Authorization", auth).send_json(body),
+            _ => self.agent.patch(url).header("Authorization", auth).send_json(body),
+        })
     }
 
     fn delete(&self, url: &str) -> Result<Value, String> {
-        self.check(self.agent.delete(url).header("Authorization", &self.bearer()?).call())
+        self.authed(|auth| self.agent.delete(url).header("Authorization", auth).call())
     }
 
     // ---- Gmail ----

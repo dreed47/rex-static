@@ -28,7 +28,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const CURL: &str = "/usr/bin/curl";
 const KILL: &str = "/usr/bin/kill";
@@ -454,7 +454,8 @@ pub struct Tools {
 #[derive(Default)]
 struct Index {
     text: String,
-    fetched: Option<Instant>,
+    /// By the wall clock, so time asleep counts toward the age.
+    fetched: Option<SystemTime>,
     busy: bool,
 }
 
@@ -693,7 +694,7 @@ impl Tools {
     pub fn ha_index(&self) -> String {
         let Some(conf) = self.ha.clone() else { return String::new() };
         let Ok(mut ix) = self.index.lock() else { return String::new() };
-        let stale = ix.fetched.is_none_or(|t| t.elapsed() > INDEX_MAX_AGE);
+        let stale = ix.fetched.is_none_or(|t| t.elapsed().map_or(true, |age| age > INDEX_MAX_AGE));
         if stale && !ix.busy {
             ix.busy = true;
             let index = self.index.clone();
@@ -705,7 +706,7 @@ impl Tools {
                     match text {
                         Some(t) => {
                             ix.text = t;
-                            ix.fetched = Some(Instant::now());
+                            ix.fetched = Some(SystemTime::now());
                         }
                         // Try again next turn, but keep the old list meanwhile.
                         None => eprintln!("rex-static: can't fetch the Home Assistant entity list"),
